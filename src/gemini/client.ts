@@ -11,12 +11,27 @@ import {
   parseExtractedMeal,
   parseMatchSelections,
   type MatchRequestItem,
+  type MealContentPart,
   type MealInput,
   type ParsedResponse,
 } from "./food.ts";
 
 function getOutputText(interaction: { output_text?: string }): string {
   return interaction.output_text ?? "";
+}
+
+/**
+ * v1 Interactions steps are turns. A bare `{type:"text"|"image"|"audio"}` is a
+ * content part inside `user_input`, and the API rejects it as a step (400).
+ */
+function userInput(content: MealContentPart[]): [{ type: "user_input"; content: MealContentPart[] }] {
+  return [{ type: "user_input", content }];
+}
+
+/** A 400 is the request, not the model. The next model would fail the same way. */
+function isRejectedRequest(err: unknown): boolean {
+  if (typeof err !== "object" || err === null || !("status" in err)) return false;
+  return err.status === 400;
 }
 
 /** Hydrogen defaults to high thinking, which is wasted on this JSON extract. */
@@ -60,6 +75,7 @@ export class GeminiClient {
           of: this.models.length,
           error: err instanceof Error ? err.message : String(err),
         });
+        if (isRejectedRequest(err)) throw err;
       }
     }
     throw lastError instanceof Error ? lastError : new Error(`Gemini ${label} failed on all models`);
@@ -71,7 +87,7 @@ export class GeminiClient {
     return this.withModelFallback(label, async (model) => {
       const interaction = await this.ai.interactions.create({
         model,
-        input: buildMealParts(input),
+        input: userInput(buildMealParts(input)),
         response_format: EXTRACT_RESPONSE_FORMAT,
         ...thinkingOptions(model),
       });
@@ -108,7 +124,7 @@ export class GeminiClient {
     const interaction = await this.withModelFallback("matchBestCandidates", (model) =>
       this.ai.interactions.create({
         model,
-        input: [{ type: "text", text: buildMatchPrompt(payload) }],
+        input: userInput([{ type: "text", text: buildMatchPrompt(payload) }]),
         response_format: MATCH_RESPONSE_FORMAT,
         ...thinkingOptions(model),
       })

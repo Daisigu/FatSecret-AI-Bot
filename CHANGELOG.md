@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Interactions requests on Gemini API v1 send one `user_input` step. Content
+parts (`text`, `image`, `audio`) sit inside that step. A bare `text` step is
+rejected with 400, and that 400 is not retried on the next model.
+
 ## 2.0.0
 
 ### Search
