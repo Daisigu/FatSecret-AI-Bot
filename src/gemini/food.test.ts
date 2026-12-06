@@ -97,4 +97,10 @@ describe("buildMatchPrompt", () => {
     assert.match(prompt, /Простоквашино/);
     assert.match(prompt, /US-бренд/);
   });
+
+  it("tells the matcher to log a generic when the brand is absent", () => {
+    const prompt = buildMatchPrompt([{ name_ru: "йогурт", brand: "Dalat Milk" }]);
+    assert.match(prompt, /ближайший/);
+    assert.match(prompt, /null только если/);
+  });
 });

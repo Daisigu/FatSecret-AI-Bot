@@ -34,22 +34,46 @@ function isRejectedRequest(err: unknown): boolean {
   return err.status === 400;
 }
 
-/** Hydrogen defaults to high thinking, which is wasted on this JSON extract. */
+const MODEL_TIMEOUT_MS = 20_000;
+
+/** Gemini 3 and 4 accept thinking_level. Older names are left unset so a 400 cannot stop the pool. */
 function thinkingOptions(model: string): { generation_config?: { thinking_level: "low" } } {
-  if (model.startsWith("gemini-4")) return { generation_config: { thinking_level: "low" } };
+  if (/^gemini-[34]/.test(model)) return { generation_config: { thinking_level: "low" } };
   return {};
 }
 
 export class GeminiClient {
   private ai: GoogleGenAI;
   private models: string[];
+  private timeoutMs: number;
 
-  constructor(apiKey: string, models: string[]) {
+  constructor(apiKey: string, models: string[], options?: { timeoutMs?: number }) {
     if (models.length === 0) {
       throw new Error("Gemini model pool is empty");
     }
     this.models = [...models];
+    this.timeoutMs = options?.timeoutMs ?? MODEL_TIMEOUT_MS;
     this.ai = new GoogleGenAI({ apiKey });
+  }
+
+  private requestOptions(): { timeout_ms: number; retries: { strategy: "none" }; retry_codes: string[] } {
+    return { timeout_ms: this.timeoutMs, retries: { strategy: "none" }, retry_codes: [] };
+  }
+
+  private async runBounded<T>(model: string, run: () => Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        run(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Gemini ${model} timed out after ${this.timeoutMs}ms`));
+          }, this.timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   /** Next call starts with the model that just worked, so we don't re-hit a depleted quota. */
@@ -63,7 +87,7 @@ export class GeminiClient {
       const model = this.models[i]!;
       try {
         logger.info(`[pipeline] Gemini ${label} trying`, { model, attempt: i + 1, of: this.models.length });
-        const result = await run(model);
+        const result = await this.runBounded(model, () => run(model));
         this.preferModel(model);
         logger.info(`[pipeline] Gemini ${label} ok`, { model, attempt: i + 1 });
         return result;
@@ -90,7 +114,7 @@ export class GeminiClient {
         input: userInput(buildMealParts(input)),
         response_format: EXTRACT_RESPONSE_FORMAT,
         ...thinkingOptions(model),
-      });
+      }, this.requestOptions());
       const parsed = parseExtractedMeal(getOutputText(interaction));
       logger.info("[pipeline] Gemini extractMeal", { source: label, ...parsed });
       return parsed;
@@ -127,7 +151,7 @@ export class GeminiClient {
         input: userInput([{ type: "text", text: buildMatchPrompt(payload) }]),
         response_format: MATCH_RESPONSE_FORMAT,
         ...thinkingOptions(model),
-      })
+      }, this.requestOptions())
     );
 
     const selections = parseMatchSelections(getOutputText(interaction));

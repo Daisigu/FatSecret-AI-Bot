@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { FoodSearchItem } from "./types.ts";
 import {
+  brandFound,
   buildFoodGetParams,
   buildFoodSearchParams,
   collectFoodCandidates,
   isLocaleRejected,
+  localizationProblem,
+  pickPlausibleCandidate,
   planFoodSearches,
   rankFoodCandidates,
+  withoutBrand,
   type FoodQuery,
   type SearchLocale,
 } from "./search.ts";
@@ -155,6 +159,93 @@ describe("collectFoodCandidates", () => {
         }),
       /Invalid access token/
     );
+  });
+});
+
+const dalat: FoodQuery = {
+  queryRu: "йогурт Dalat milk",
+  queryEn: "Dalat Milk yogurt",
+  brand: "Dalat Milk",
+};
+
+describe("withoutBrand", () => {
+  it("drops the brand and keeps the food", () => {
+    assert.deepEqual(withoutBrand(dalat), {
+      queryRu: "йогурт",
+      queryEn: "yogurt",
+      brand: null,
+    });
+  });
+});
+
+describe("collectFoodCandidates generic retry", () => {
+  it("searches again without the brand when no hit contains it", async () => {
+    const calls: string[] = [];
+    const result = await collectFoodCandidates(dalat, RU, US, 15, async ({ query, locale }) => {
+      calls.push(`${locale?.region ?? "default"}:${query}`);
+      if (query === "йогурт" || query === "yogurt") {
+        return [food({ food_id: "plain", food_name: "Plain Yogurt", food_type: "Generic" })];
+      }
+      return [
+        food({ food_id: "soy", food_name: "Soy Yogurt", food_type: "Generic" }),
+        food({ food_id: "chips", food_name: "Yogurt Chips", food_type: "Generic" }),
+      ];
+    });
+    assert.ok(calls.includes("RU:йогурт Dalat milk"));
+    assert.ok(calls.includes("RU:йогурт"));
+    assert.ok(calls.includes("RU:yogurt"));
+    assert.equal(result.foods.some((item) => item.food_id === "plain"), true);
+    const branded = result.sources?.find((source) => source.query === "йогурт Dalat milk");
+    assert.equal(branded?.region, "RU");
+    assert.equal(branded?.language, "ru");
+    assert.deepEqual(branded?.foodIds, ["soy", "chips"]);
+  });
+
+  it("does not search again when the brand is already in the list", async () => {
+    const calls: string[] = [];
+    await collectFoodCandidates(tvorog, RU, US, 15, async ({ query, locale }) => {
+      calls.push(`${locale?.region ?? "default"}:${query}`);
+      return [food({ food_id: "ru-1", food_name: "Творог", food_type: "Brand", brand_name: "Простоквашино" })];
+    });
+    assert.equal(calls.some((call) => call.endsWith(":творог")), false);
+  });
+});
+
+describe("pickPlausibleCandidate", () => {
+  const yogurts = [
+    food({ food_id: "soy", food_name: "Soy Yogurt" }),
+    food({ food_id: "choc", food_name: "Chocolate Yogurt" }),
+    food({ food_id: "frozen", food_name: "Frozen Yogurt" }),
+    food({ food_id: "chips", food_name: "Yogurt Chips" }),
+    food({ food_id: "whole", food_name: "Whole Milk Yogurt" }),
+    food({ food_id: "plain", food_name: "Plain Yogurt" }),
+  ];
+
+  it("picks plain yogurt when the brand is missing", () => {
+    assert.equal(brandFound(yogurts, "Dalat Milk"), false);
+    assert.equal(pickPlausibleCandidate(yogurts, dalat)?.food_id, "plain");
+  });
+
+  it("returns null when nothing is the same food", () => {
+    const chicken = [food({ food_id: "chicken", food_name: "Chicken Breast" })];
+    assert.equal(pickPlausibleCandidate(chicken, dalat), null);
+  });
+
+  it("returns null when the only yogurt is a different food", () => {
+    assert.equal(pickPlausibleCandidate([food({ food_id: "soy", food_name: "Soy Yogurt" })], dalat), null);
+  });
+});
+
+describe("localizationProblem", () => {
+  it("flags a Russian request whose names are all Latin", () => {
+    assert.equal(
+      localizationProblem(RU, [food({ food_id: "845", food_name: "Plain Yogurt" })]),
+      "unlocalized"
+    );
+  });
+
+  it("stays quiet when a name is Cyrillic", () => {
+    assert.equal(localizationProblem(RU, [food({ food_id: "1", food_name: "Йогурт" })]), null);
   });
 });
 

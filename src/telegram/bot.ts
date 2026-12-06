@@ -66,6 +66,7 @@ export function createBot() {
       },
     }
   );
+  void fatsecret.probeLocalization();
   const grouper = new MealGrouper();
   const recent = new Map<number, RecentMeal>();
   const epochs = new Map<number, number>();

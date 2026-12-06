@@ -1,4 +1,10 @@
-import type { FoodQuery, FoodSearchRun, SearchLocale } from "../fatsecret/search.ts";
+import {
+  brandFound,
+  pickPlausibleCandidate,
+  type FoodQuery,
+  type FoodSearchRun,
+  type SearchLocale,
+} from "../fatsecret/search.ts";
 import { choosePortion } from "../fatsecret/portion.ts";
 import type { FoodSearchItem, FoodServing } from "../fatsecret/types.ts";
 import type { MatchRequestItem, MealInput, ParsedResponse } from "../gemini/food.ts";
@@ -18,6 +24,8 @@ export type ItemResult =
       protein: number | null;
       fat: number | null;
       carbs: number | null;
+      /** Named brand was not in FatSecret; the row is the closest generic. */
+      substitute?: boolean;
     }
   | { status: "no_match"; nameRu: string; grams: number }
   | { status: "no_gram_serving"; nameRu: string; grams: number; matchedFoodName: string }
@@ -91,17 +99,49 @@ export async function logMeal(
     )
   );
 
-  const chosenFoodIds = await gemini.matchBestCandidates(
-    extracted.items.map((item) => ({
+  const queries = extracted.items.map(
+    (item): FoodQuery => ({
       queryRu: item.food_query_ru,
       queryEn: item.food_query_en,
-      nameRu: item.food_name_ru,
       brand: item.brand,
-      grams: item.grams,
-      portionNote: item.portion_note,
-    })),
-    found.map((hit) => hit.foods)
+    })
   );
+  const chosenFoodIds: (string | null)[] = queries.map((query, index) => {
+    const foods = found[index]?.foods ?? [];
+    if (!query.brand || brandFound(foods, query.brand)) return null;
+    return pickPlausibleCandidate(foods, query)?.food_id ?? null;
+  });
+  const pending = queries.flatMap((query, index) => {
+    const foods = found[index]?.foods ?? [];
+    if (chosenFoodIds[index] || foods.length === 0) return [];
+    return [{ index, query, foods }];
+  });
+  if (pending.length > 0) {
+    try {
+      const matched = await gemini.matchBestCandidates(
+        pending.map((row) => ({
+          queryRu: row.query.queryRu,
+          queryEn: row.query.queryEn,
+          nameRu: extracted.items[row.index]!.food_name_ru,
+          brand: row.query.brand,
+          grams: extracted.items[row.index]!.grams,
+          portionNote: extracted.items[row.index]!.portion_note,
+        })),
+        pending.map((row) => row.foods)
+      );
+      pending.forEach((row, position) => {
+        chosenFoodIds[row.index] = matched[position] ?? null;
+      });
+    } catch (err) {
+      logger.warn("[pipeline] Gemini match failed, using a local food choice", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  for (let i = 0; i < queries.length; i++) {
+    if (chosenFoodIds[i]) continue;
+    chosenFoodIds[i] = pickPlausibleCandidate(found[i]?.foods ?? [], queries[i]!)?.food_id ?? null;
+  }
 
   const meal = extracted.meal ?? guessMeal(options.timezone, options.now);
   const dayInt = fatsecretDayInt(options.timezone, options.now);
@@ -155,6 +195,16 @@ export async function logMeal(
         dayInt,
         entryName: item.food_name_ru,
       });
+      const substitute = Boolean(item.brand && !brandFound(
+        [{
+          food_id: foodId,
+          food_name: food.foodName,
+          food_type: "Generic",
+          food_description: "",
+          brand_name: food.brandName ?? undefined,
+        }],
+        item.brand
+      ));
       results.push({
         nameRu: item.food_name_ru,
         grams: item.grams,
@@ -167,6 +217,7 @@ export async function logMeal(
         protein: portion.protein,
         fat: portion.fat,
         carbs: portion.carbs,
+        ...(substitute ? { substitute: true } : {}),
       });
     } catch (err) {
       logger.error(`[pipeline] Failed to log "${item.food_name_ru}"`, err);
