@@ -54,6 +54,9 @@ and `gemini-3.5-flash-lite`. `@google/genai` 3.x defaults the Gemini Developer
 API to `v1`. The Interactions API (`output_text`, `response_format`) is unchanged.
 Transitive `ws` is 8.23.1.
 
+Deploy uses the system `node` on PATH and refuses anything older than 26.
+It does not call nvm.
+
 ## 1.0.0
 
 Voice, text, or a photo with an optional caption. Gemini extracts foods, FatSecret

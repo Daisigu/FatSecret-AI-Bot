@@ -95,14 +95,32 @@ npm start
 ## Deploy
 
 GitHub Actions (`.github/workflows/deploy.yml`) deploys pushes to `main` over
-SSH: `nvm install 26`, `git reset --hard origin/main`, `npm ci --omit=dev`,
-`systemctl restart fatsecret-voice-bot.service`.
+SSH: `git reset --hard origin/main`, `npm ci --omit=dev`,
+`systemctl restart fatsecret-voice-bot.service`. The script uses `node` and
+`npm` already on the server PATH. It stops before fetching if `node` is missing
+or older than 26.
+
+### One-time Node.js 26 (Ubuntu or Debian)
+
+Install once, as root. NodeSource's `nodejs` package includes npm. Do not also
+install the distro `npm` package.
+
+```bash
+sudo apt update && sudo apt install -y ca-certificates curl gnupg
+curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -
+sudo apt install -y nodejs
+node -v   # v26.x
+npm -v
+```
+
+`/usr/bin/node` is what deploy and the service should run. If
+`fatsecret-voice-bot.service` still starts a binary under `/root/.nvm`, point
+`ExecStart` at `/usr/bin/node`, then `sudo systemctl daemon-reload`.
 
 Repository secrets: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_PATH`.
 The unit file stays on the server. The server needs outbound access to
 `api.telegram.org`, `generativelanguage.googleapis.com`, and
-`platform.fatsecret.com`. Node 26 is installed on deploy if `nvm` is at
-`/root/.nvm`.
+`platform.fatsecret.com`.
 
 What still needs the real keys to confirm: a Russian search actually returns
 CIS products (Premier region RU enabled), a photo-plus-text message logs one
