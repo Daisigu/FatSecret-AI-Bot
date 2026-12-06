@@ -6,32 +6,43 @@ import type {
   FoodSearchResponse,
   FoodServing,
 } from "./types.ts";
+import {
+  buildFoodGetParams,
+  buildFoodSearchParams,
+  collectFoodCandidates,
+  isLocaleRejected,
+  type FoodQuery,
+  type FoodSearchRun,
+  type SearchLocale,
+} from "./search.ts";
 import type { Meal } from "../utils/date.ts";
 import { fetchJson } from "../utils/http.ts";
 import { logger } from "../utils/logger.ts";
 
 const API_URL = "https://platform.fatsecret.com/rest/server.api";
+const SEARCH_RESULTS = 15;
 
-/** Grams represented by one FatSecret `number_of_units` for this serving. */
-function gramsPerApiUnit(serving: FoodServing): number | null {
-  const metricGrams = parseFloat(serving.metric_serving_amount ?? "");
-  const servingUnits = parseFloat(serving.number_of_units ?? "1");
-  if (!(metricGrams > 0) || !(servingUnits > 0)) return null;
-  return metricGrams / servingUnits;
-}
+const DEFAULT_LOCALE: SearchLocale = { region: "RU", language: "ru" };
+const DEFAULT_FALLBACK: SearchLocale = { region: "US", language: "en" };
 
 export class FatSecretClient {
   private oauth: ReturnType<typeof createOAuth1>;
   private token: Token;
+  private preferred: SearchLocale;
+  private fallback: SearchLocale;
+  private localeWarned = false;
 
   constructor(
     consumerKey: string,
     consumerSecret: string,
     accessToken: string,
-    accessTokenSecret: string
+    accessTokenSecret: string,
+    locales?: { preferred?: SearchLocale; fallback?: SearchLocale }
   ) {
     this.oauth = createOAuth1(consumerKey, consumerSecret);
     this.token = { key: accessToken, secret: accessTokenSecret };
+    this.preferred = locales?.preferred ?? DEFAULT_LOCALE;
+    this.fallback = locales?.fallback ?? DEFAULT_FALLBACK;
   }
 
   private async call<T>(params: Record<string, string>): Promise<T> {
@@ -51,17 +62,27 @@ export class FatSecretClient {
     return data;
   }
 
-  /** foods.search.v3 - text search over the food database. */
-  async searchFoods(query: string, maxResults = 5): Promise<FoodSearchItem[]> {
-    const data = await this.call<FoodSearchResponse>({
-      method: "foods.search",
-      search_expression: query,
-      max_results: String(maxResults),
-    });
+  private noteLocaleRejected(region: string | undefined): void {
+    if (this.localeWarned) return;
+    this.localeWarned = true;
+    logger.warn(
+      `FatSecret rejected region ${region ?? "RU"}. Localization is Premier and defaults to the US database when region is omitted. Enable this region on the FatSecret application.`
+    );
+  }
+
+  /** foods.search — region and language together, or neither after a 208. */
+  async searchFoods(
+    query: string,
+    maxResults = SEARCH_RESULTS,
+    locale?: SearchLocale | null
+  ): Promise<FoodSearchItem[]> {
+    const data = await this.call<FoodSearchResponse>(buildFoodSearchParams(query, maxResults, locale));
     const food = data.foods?.food;
     const items = !food ? [] : Array.isArray(food) ? food : [food];
     logger.info("[pipeline] FatSecret foods.search", {
       query,
+      region: locale?.region ?? null,
+      language: locale?.language ?? null,
       maxResults,
       totalResults: data.foods?.total_results ?? null,
       candidates: items.map((item) => ({
@@ -75,18 +96,59 @@ export class FatSecretClient {
     return items;
   }
 
-  /** food.get.v4 - full nutrition + serving details for a food_id. */
-  async getFood(foodId: string): Promise<{
+  async searchForItem(query: FoodQuery): Promise<FoodSearchRun> {
+    const result = await collectFoodCandidates(
+      query,
+      this.preferred,
+      this.fallback,
+      SEARCH_RESULTS,
+      async ({ query: expression, locale }) => {
+        try {
+          return await this.searchFoods(expression, SEARCH_RESULTS, locale);
+        } catch (error) {
+          if (isLocaleRejected(error)) this.noteLocaleRejected(locale?.region);
+          throw error;
+        }
+      }
+    );
+    logger.info("[pipeline] FatSecret search chosen", {
+      queryRu: query.queryRu,
+      queryEn: query.queryEn,
+      brand: query.brand,
+      region: result.locale?.region ?? null,
+      language: result.locale?.language ?? null,
+      foodIds: result.foods.map((item) => item.food_id),
+    });
+    return result;
+  }
+
+  /** food.get.v4 — same region as the search that returned this food_id. */
+  async getFood(foodId: string, locale?: SearchLocale | null): Promise<{
     foodId: string;
     foodName: string;
     foodType: string | null;
     brandName: string | null;
     servings: FoodServing[];
   }> {
-    const data = await this.call<FoodGetResponse>({
-      method: "food.get.v4",
-      food_id: foodId,
-    });
+    try {
+      return await this.getFoodOnce(foodId, locale);
+    } catch (error) {
+      if (locale && isLocaleRejected(error)) {
+        this.noteLocaleRejected(locale.region);
+        return this.getFoodOnce(foodId, null);
+      }
+      throw error;
+    }
+  }
+
+  private async getFoodOnce(foodId: string, locale?: SearchLocale | null): Promise<{
+    foodId: string;
+    foodName: string;
+    foodType: string | null;
+    brandName: string | null;
+    servings: FoodServing[];
+  }> {
+    const data = await this.call<FoodGetResponse>(buildFoodGetParams(foodId, locale));
     const raw = data.food?.servings?.serving;
     const servings = raw ? (Array.isArray(raw) ? raw : [raw]) : [];
     const result = {
@@ -98,6 +160,8 @@ export class FatSecretClient {
     };
     logger.info("[pipeline] FatSecret food.get.v4", {
       requestedFoodId: foodId,
+      region: locale?.region ?? null,
+      language: locale?.language ?? null,
       foodId: result.foodId,
       foodName: result.foodName,
       foodType: result.foodType,
@@ -115,57 +179,13 @@ export class FatSecretClient {
     return result;
   }
 
-  /**
-   * Picks a gram-based serving and returns `number_of_units` for food_entry.create.
-   *
-   * FatSecret's diary weight is:
-   *   number_of_units * (metric_serving_amount / serving.number_of_units)
-   * A "100 g" serving is often `{ metric: 100, number_of_units: 100, measurement: "g" }`,
-   * so 120 g must be sent as 120 units, not 120/100 = 1.2.
-   */
-  pickGramServing(
-    servings: FoodServing[],
-    grams: number
-  ): { servingId: string; numberOfUnits: number } | null {
-    const gramServings = servings.filter(
-      (s) => s.metric_serving_unit === "g" && gramsPerApiUnit(s) !== null
-    );
-    const gramServing =
-      gramServings.find((s) => s.measurement_description === "g") ?? gramServings[0];
-    if (!gramServing) {
-      logger.warn("[pipeline] pickGramServing found no gram serving", {
-        requestedGrams: grams,
-        servingUnits: servings.map((s) => s.metric_serving_unit ?? null),
-      });
-      return null;
-    }
-
-    const perApiUnitGrams = gramsPerApiUnit(gramServing);
-    if (perApiUnitGrams === null) return null;
-
-    const numberOfUnits = grams / perApiUnitGrams;
-    logger.info("[pipeline] pickGramServing", {
-      requestedGrams: grams,
-      chosenServing: {
-        serving_id: gramServing.serving_id,
-        serving_description: gramServing.serving_description,
-        metric_serving_amount: gramServing.metric_serving_amount,
-        metric_serving_unit: gramServing.metric_serving_unit,
-        number_of_units: gramServing.number_of_units ?? null,
-        measurement_description: gramServing.measurement_description ?? null,
-      },
-      formula: "grams / (metric_serving_amount / serving.number_of_units)",
-      gramsPerApiUnit: perApiUnitGrams,
-      sentNumberOfUnits: numberOfUnits,
-      likelyDiaryGrams: numberOfUnits * perApiUnitGrams,
-    });
-    return {
-      servingId: gramServing.serving_id,
-      numberOfUnits,
-    };
+  /** food_entry.delete — removes one diary row for the authorized user. */
+  async deleteFoodEntry(foodEntryId: string): Promise<void> {
+    logger.info("[pipeline] FatSecret food_entry.delete request", { foodEntryId });
+    await this.call({ method: "food_entry.delete", food_entry_id: foodEntryId });
   }
 
-  /** food_entry.create.v2 - logs a diary entry for the currently authorized user. */
+  /** food_entry.create — logs a diary entry for the currently authorized user. */
   async createFoodEntry(args: {
     foodId: string;
     servingId: string;
