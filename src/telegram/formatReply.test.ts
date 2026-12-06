@@ -45,6 +45,30 @@ describe("formatMealReply", () => {
     assert.match(text, /напиши «отмена»/);
   });
 
+  it("says when the logged food is a generic substitute", () => {
+    const text = formatMealReply({
+      meal: "other",
+      items: [
+        {
+          status: "logged",
+          nameRu: "йогурт Dalat milk",
+          grams: 150,
+          unit: "g",
+          matchedFoodName: "Plain Yogurt",
+          brandName: null,
+          entryId: "9",
+          calories: 90,
+          protein: 5,
+          fat: 3,
+          carbs: 7,
+          substitute: true,
+        },
+      ],
+    });
+    assert.match(text, /бренд не нашёл, записал ближайший: Plain Yogurt/);
+    assert.match(text, /90 ккал/);
+  });
+
   it("does not claim a write when nothing was logged", () => {
     const text = formatMealReply({
       meal: "dinner",

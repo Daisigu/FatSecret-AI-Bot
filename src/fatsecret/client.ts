@@ -11,6 +11,7 @@ import {
   buildFoodSearchParams,
   collectFoodCandidates,
   isLocaleRejected,
+  localizationProblem,
   type FoodQuery,
   type FoodSearchRun,
   type SearchLocale,
@@ -31,6 +32,7 @@ export class FatSecretClient {
   private preferred: SearchLocale;
   private fallback: SearchLocale;
   private localeWarned = false;
+  private unlocalizedWarned = false;
 
   constructor(
     consumerKey: string,
@@ -66,8 +68,35 @@ export class FatSecretClient {
     if (this.localeWarned) return;
     this.localeWarned = true;
     logger.warn(
-      `FatSecret rejected region ${region ?? "RU"}. Localization is Premier and defaults to the US database when region is omitted. Enable this region on the FatSecret application.`
+      `FatSecret rejected region ${region ?? "RU"} (error 208). Localization is Premier and defaults to the US database when region is omitted. Enable this region on the FatSecret application.`
     );
+  }
+
+  private noteUnlocalized(sample: string): void {
+    if (this.unlocalizedWarned) return;
+    this.unlocalizedWarned = true;
+    logger.warn(
+      `FatSecret accepted region ${this.preferred.region} language ${this.preferred.language} but returned only Latin food names (${sample}). Error 208 was not returned. Premier localization is not applied, so these are the default US foods. Enable this region on the FatSecret application.`
+    );
+  }
+
+  /** One search at startup. 208 or Latin-only names are logged once. */
+  async probeLocalization(): Promise<void> {
+    if (!this.token.key) return;
+    try {
+      const foods = await this.searchFoods("молоко", 5, this.preferred);
+      if (localizationProblem(this.preferred, foods) === "unlocalized") {
+        this.noteUnlocalized(foods.slice(0, 3).map((food) => food.food_name).join(", ") || "молоко");
+      }
+    } catch (error) {
+      if (isLocaleRejected(error)) {
+        this.noteLocaleRejected(this.preferred.region);
+        return;
+      }
+      logger.warn("[pipeline] FatSecret locale probe failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** foods.search — region and language together, or neither after a 208. */
@@ -117,8 +146,13 @@ export class FatSecretClient {
       brand: query.brand,
       region: result.locale?.region ?? null,
       language: result.locale?.language ?? null,
+      unlocalized: result.unlocalized ?? false,
+      sources: result.sources ?? [],
       foodIds: result.foods.map((item) => item.food_id),
     });
+    if (result.unlocalized) {
+      this.noteUnlocalized(result.foods.slice(0, 3).map((item) => item.food_name).join(", "));
+    }
     return result;
   }
 

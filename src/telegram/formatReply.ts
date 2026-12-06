@@ -30,7 +30,10 @@ export function formatItem(item: ItemResult): string {
         item.calories == null
           ? ""
           : `\n   ${item.calories} ккал · Б ${formatAmount(item.protein ?? 0)} · Ж ${formatAmount(item.fat ?? 0)} · У ${formatAmount(item.carbs ?? 0)}`;
-      return `✅ ${item.nameRu} — ${formatAmount(item.grams)} ${unitLabel(item.unit)} (${matchedLabel(item.matchedFoodName, item.brandName)})${macros}`;
+      const substitute = item.substitute
+        ? `\n   бренд не нашёл, записал ближайший: ${matchedLabel(item.matchedFoodName, item.brandName)}`
+        : "";
+      return `✅ ${item.nameRu} — ${formatAmount(item.grams)} ${unitLabel(item.unit)} (${matchedLabel(item.matchedFoodName, item.brandName)})${substitute}${macros}`;
     }
     case "no_match":
       return `❓ ${item.nameRu} — ${formatAmount(item.grams)} г: не нашёл подходящий продукт в базе FatSecret`;

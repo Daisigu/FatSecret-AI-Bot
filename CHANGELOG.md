@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+A missing brand is logged as the closest generic of the same food, and the
+reply says the brand was not found. Search records which query and region
+produced each candidate list. A Russian request that comes back in Latin is
+logged once: FatSecret accepted the region and did not return error 208, so
+the key is not applying RU localization.
+
+Each Gemini model has a 20s limit. 503, 429, and timeouts move on to the next
+model without the SDK retrying them. Match uses thinking level low on Gemini
+3 and 4. Model order stays `GEMINI_MODELS`.
+
 Interactions requests on Gemini API v1 send one `user_input` step. Content
 parts (`text`, `image`, `audio`) sit inside that step. A bare `text` step is
 rejected with 400, and that 400 is not retried on the next model.

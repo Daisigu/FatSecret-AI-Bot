@@ -218,4 +218,70 @@ describe("Gemini Interactions request on API v1", { concurrency: 1 }, () => {
       }
     );
   });
+
+  it("sends a low thinking level on the match call for gemini 3", async () => {
+    await withFetch(
+      () => interactionResponse(JSON.stringify({ selections: [{ index: 0, food_id: "42" }] })),
+      async (calls) => {
+        const client = new GeminiClient("test-key", ["gemini-3.8-flash"]);
+        await client.matchBestCandidates(
+          [
+            {
+              queryRu: "йогурт",
+              queryEn: "yogurt",
+              nameRu: "йогурт",
+              brand: null,
+              grams: 150,
+              portionNote: null,
+            },
+          ],
+          [
+            [
+              {
+                food_id: "42",
+                food_name: "Plain Yogurt",
+                food_type: "Generic",
+                food_description: "Per 100g",
+              },
+            ],
+          ]
+        );
+        const body = calls[0]?.body as { generation_config?: { thinking_level?: string } };
+        assert.equal(body.generation_config?.thinking_level, "low");
+      }
+    );
+  });
+
+  it("does not retry a 503 on the same model", async () => {
+    await withFetch(
+      (_request, calls) =>
+        calls.length === 1
+          ? new Response(JSON.stringify({ error: { message: "high demand" } }), {
+              status: 503,
+              headers: { "content-type": "application/json" },
+            })
+          : interactionResponse(mealJson),
+      async (calls) => {
+        const client = new GeminiClient("test-key", ["gemini-4-hydrogen", "gemini-3.8-flash"]);
+        const parsed = await client.extractMeal({ text: "яблоко" });
+        assert.equal(parsed.items[0]?.food_name_ru, "йогурт Dalat");
+        assert.equal(calls.length, 2);
+        assert.equal(calls[1]?.body.model, "gemini-3.8-flash");
+      }
+    );
+  });
+
+  it("abandons a model that exceeds the per-model timeout", { timeout: 2000 }, async () => {
+    await withFetch(
+      (_request, calls) =>
+        calls.length === 1 ? new Promise(() => undefined) : interactionResponse(mealJson),
+      async (calls) => {
+        const client = new GeminiClient("test-key", ["gemini-4-hydrogen", "gemini-3.8-flash"], { timeoutMs: 40 });
+        const parsed = await client.extractMeal({ text: "яблоко" });
+        assert.equal(parsed.items[0]?.food_name_ru, "йогурт Dalat");
+        assert.equal(calls.length, 2);
+        assert.equal(calls[1]?.body.model, "gemini-3.8-flash");
+      }
+    );
+  });
 });

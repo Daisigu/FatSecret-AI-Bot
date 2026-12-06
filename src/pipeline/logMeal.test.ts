@@ -149,4 +149,105 @@ describe("logMeal", () => {
     assert.equal(result.items[0]?.status, "no_match");
     assert.equal(result.meal, "breakfast");
   });
+
+  it("logs a generic yogurt when the brand is missing and the matcher gives up", async () => {
+    let matched = false;
+    const foods: FoodSearchItem[] = [
+      { food_id: "soy", food_name: "Soy Yogurt", food_type: "Generic", food_description: "Per 100g" },
+      { food_id: "plain", food_name: "Plain Yogurt", food_type: "Generic", food_description: "Per 100g" },
+      { food_id: "chips", food_name: "Yogurt Chips", food_type: "Generic", food_description: "Per 100g" },
+    ];
+    const created: string[] = [];
+    const result = await logMeal(
+      { text: "Dalat milk йогурт, 150 гр" },
+      {
+        async extractMeal() {
+          return {
+            items: [
+              {
+                food_query_ru: "йогурт Dalat milk",
+                food_query_en: "Dalat Milk yogurt",
+                food_name_ru: "йогурт Dalat milk",
+                brand: "Dalat Milk",
+                grams: 150,
+                portion_note: null,
+              },
+            ],
+            meal: null,
+            clarification_needed: null,
+          };
+        },
+        async matchBestCandidates() {
+          matched = true;
+          return [null];
+        },
+      },
+      {
+        async searchForItem() {
+          return { foods, locale: { region: "RU", language: "ru" } };
+        },
+        async getFood(foodId) {
+          const food = foods.find((item) => item.food_id === foodId);
+          return { foodName: food?.food_name ?? foodId, brandName: null, servings: [gramServing] };
+        },
+        async createFoodEntry(args) {
+          created.push(args.foodId);
+          return "entry-yogurt";
+        },
+        async deleteFoodEntry() {},
+      },
+      { timezone: "Europe/Moscow", now: new Date("2026-12-06T08:43:00.000Z") }
+    );
+    assert.equal(matched, false);
+    assert.deepEqual(created, ["plain"]);
+    assert.equal(result.items[0]?.status, "logged");
+    if (result.items[0]?.status === "logged") {
+      assert.equal(result.items[0].substitute, true);
+      assert.equal(result.items[0].matchedFoodName, "Plain Yogurt");
+    }
+  });
+
+  it("stays no_match when no candidate is that food", async () => {
+    const result = await logMeal(
+      { text: "Dalat milk йогурт, 150 гр" },
+      {
+        async extractMeal() {
+          return {
+            items: [
+              {
+                food_query_ru: "йогурт Dalat milk",
+                food_query_en: "Dalat Milk yogurt",
+                food_name_ru: "йогурт Dalat milk",
+                brand: "Dalat Milk",
+                grams: 150,
+                portion_note: null,
+              },
+            ],
+            meal: null,
+            clarification_needed: null,
+          };
+        },
+        async matchBestCandidates() {
+          return [null];
+        },
+      },
+      {
+        async searchForItem() {
+          return {
+            foods: [{ food_id: "chicken", food_name: "Chicken Breast", food_type: "Generic", food_description: "" }],
+            locale: { region: "RU", language: "ru" },
+          };
+        },
+        async getFood() {
+          throw new Error("should not load a food");
+        },
+        async createFoodEntry() {
+          throw new Error("should not write");
+        },
+        async deleteFoodEntry() {},
+      },
+      { timezone: "Europe/Moscow", now: new Date("2026-12-06T08:43:00.000Z") }
+    );
+    assert.equal(result.items[0]?.status, "no_match");
+  });
 });

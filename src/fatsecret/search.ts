@@ -94,6 +94,71 @@ function tokens(value: string): string[] {
     .filter((token) => token.length > 1);
 }
 
+/** Drop brand tokens so a second search can find the plain food. */
+export function withoutBrand(query: FoodQuery): FoodQuery | null {
+  const brandTokens = new Set(tokens(query.brand ?? ""));
+  if (brandTokens.size === 0) return null;
+  const strip = (value: string) => tokens(value).filter((token) => !brandTokens.has(token)).join(" ");
+  const queryRu = strip(query.queryRu);
+  const queryEn = strip(query.queryEn);
+  if (!queryRu && !queryEn) return null;
+  if (
+    normalizeFoodText(queryRu) === normalizeFoodText(query.queryRu) &&
+    normalizeFoodText(queryEn) === normalizeFoodText(query.queryEn)
+  ) {
+    return null;
+  }
+  return { queryRu: queryRu || queryEn, queryEn: queryEn || queryRu, brand: null };
+}
+
+export function brandFound(foods: FoodSearchItem[], brand: string): boolean {
+  const needle = normalizeFoodText(brand);
+  if (!needle) return false;
+  return foods.some((item) => normalizeFoodText(`${item.food_name} ${item.brand_name ?? ""}`).includes(needle));
+}
+
+/** Language ru was sent, but the names are the English catalog. */
+export function localizationProblem(locale: SearchLocale, foods: FoodSearchItem[]): "unlocalized" | null {
+  if (foods.length === 0) return null;
+  if (!locale.language.toLowerCase().startsWith("ru")) return null;
+  const names = foods.map((item) => `${item.food_name} ${item.brand_name ?? ""}`).join("\n");
+  if (/[а-яё]/i.test(names)) return null;
+  return "unlocalized";
+}
+
+const CONFLICT_WORDS = ["soy", "соев", "chocolate", "шоколад", "frozen", "заморож", "chip", "чипс"];
+const PLAIN_WORDS = ["plain", "whole", "натуральн", "классическ", "обычн"];
+
+/**
+ * Same food, not a different product that merely shares a word.
+ * Plain yogurt beats soy, chocolate, frozen yogurt, and yogurt chips.
+ */
+export function pickPlausibleCandidate(foods: FoodSearchItem[], query: FoodQuery): FoodSearchItem | null {
+  const brandTokens = new Set(tokens(query.brand ?? ""));
+  const foodTokens = [...tokens(query.queryRu), ...tokens(query.queryEn)].filter((token) => !brandTokens.has(token));
+  if (foodTokens.length === 0) return null;
+  const asked = normalizeFoodText(`${query.queryRu} ${query.queryEn} ${query.brand ?? ""}`);
+  let best: { item: FoodSearchItem; score: number } | null = null;
+  for (const item of foods) {
+    const name = normalizeFoodText(`${item.food_name} ${item.brand_name ?? ""}`);
+    const nameTokens = name.split(" ").filter(Boolean);
+    if (!foodTokens.some((token) => nameTokens.includes(token))) continue;
+    let score = 10;
+    if (item.food_type === "Generic") score += 8;
+    if (brandTokens.size > 0 && [...brandTokens].every((token) => nameTokens.includes(token))) score += 100;
+    for (const word of CONFLICT_WORDS) {
+      if (name.includes(word) && !asked.includes(word)) score -= 40;
+    }
+    for (const word of PLAIN_WORDS) {
+      if (name.includes(word)) score += 6;
+    }
+    score -= Math.max(0, nameTokens.length - 2);
+    if (!best || score > best.score) best = { item, score };
+  }
+  if (!best || best.score < 10) return null;
+  return best.item;
+}
+
 function scoreCandidate(
   item: FoodSearchItem,
   query: FoodQuery
@@ -128,10 +193,24 @@ export function rankFoodCandidates(items: FoodSearchItem[], query: FoodQuery): F
     .map((row) => row.item);
 }
 
+export interface SearchSource {
+  query: string;
+  region: string | null;
+  language: string | null;
+  foodIds: string[];
+}
+
 export interface FoodSearchRun {
   foods: FoodSearchItem[];
   /** Locale that produced the hits. Null means the API default (US, no language). */
   locale: SearchLocale | null;
+  /** Every search that ran, including empty ones, in order. */
+  sources?: SearchSource[];
+  /**
+   * True when language ru was requested and every returned name is still Latin.
+   * FatSecret accepted the region (no error 208) but did not localize.
+   */
+  unlocalized?: boolean;
 }
 
 /**
@@ -148,10 +227,19 @@ export async function collectFoodCandidates(
 ): Promise<FoodSearchRun> {
   const collected: FoodSearchItem[] = [];
   const seen = new Set<string>();
+  const sources: SearchSource[] = [];
   let rejected = false;
   let used: SearchLocale | null = null;
+  let unlocalized = false;
 
-  const add = (foods: FoodSearchItem[], locale: SearchLocale | null) => {
+  const add = (foods: FoodSearchItem[], locale: SearchLocale | null, expression: string) => {
+    sources.push({
+      query: expression,
+      region: locale?.region ?? null,
+      language: locale?.language ?? null,
+      foodIds: foods.map((food) => food.food_id),
+    });
+    if (locale && localizationProblem(locale, foods) === "unlocalized") unlocalized = true;
     if (foods.length > 0) used = locale;
     for (const food of foods) {
       if (seen.has(food.food_id)) continue;
@@ -160,24 +248,35 @@ export async function collectFoodCandidates(
     }
   };
 
-  for (const step of planFoodSearches(query, preferred, fallback)) {
-    if (step.phase === "region" && rejected) continue;
-    if (step.phase === "fallback" && collected.length > 0) continue;
+  const execute = async (planQuery: FoodQuery) => {
+    for (const step of planFoodSearches(planQuery, preferred, fallback)) {
+      if (step.phase === "region" && rejected) continue;
+      if (step.phase === "fallback" && collected.length > 0) continue;
 
-    const locale = rejected ? null : step.locale;
-    try {
-      add(await search({ query: step.query, locale }), locale);
-    } catch (error) {
-      if (!locale || !isLocaleRejected(error)) throw error;
-      rejected = true;
-      if (step.phase === "fallback") {
-        add(await search({ query: step.query, locale: null }), null);
+      const locale = rejected ? null : step.locale;
+      try {
+        add(await search({ query: step.query, locale }), locale, step.query);
+      } catch (error) {
+        if (!locale || !isLocaleRejected(error)) throw error;
+        rejected = true;
+        if (step.phase === "fallback") {
+          add(await search({ query: step.query, locale: null }), null, step.query);
+        }
       }
     }
+  };
+
+  await execute(query);
+  const generic = withoutBrand(query);
+  if (generic && query.brand && !brandFound(collected, query.brand)) {
+    await execute(generic);
   }
 
+  const rankQuery = query.brand && !brandFound(collected, query.brand) ? { ...query, brand: null } : query;
   return {
-    foods: rankFoodCandidates(collected, query).slice(0, maxResults),
+    foods: rankFoodCandidates(collected, rankQuery).slice(0, maxResults),
     locale: used,
+    sources,
+    unlocalized,
   };
 }
