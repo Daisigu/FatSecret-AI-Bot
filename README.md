@@ -1,120 +1,115 @@
 # fatsecret-voice-bot
 
-Telegram-бот для FatSecret: принимает голос, текст или фото еды, через Gemini
-разбирает, что съели, сам ищет продукты, подбирает порцию и записывает её
-в дневник питания.
+Telegram bot for one FatSecret diary. Send a voice note, text, a photo, or a
+photo together with a caption, a follow-up text, or a voice note. Gemini reads
+all of that in one call, the bot searches FatSecret (Russian region first),
+picks a metric portion, and writes the diary row.
 
-## Как это работает
+User-facing replies are Russian.
+
+## Flow
 
 ```
-Голос / текст / фото ──▶ Gemini (распознавание + парсинг в JSON)
-                              │  response_format: JSON-схема
-                              ▼
-                  [{food_query_en, food_name_ru, grams}, ...]
-                              │
-                              ▼
-            FatSecret foods.search  (топ-5 кандидатов на каждый продукт)
-                              │
-                              ▼
-            Gemini снова: выбирает лучший food_id среди кандидатов
-                              │
-                              ▼
-            FatSecret food.get.v4  → порция в граммах
-                              │        number_of_units = grams /
-                              │          (metric_serving_amount / serving.number_of_units)
-                              ▼
-            FatSecret food_entry.create  → запись в дневник
-                                           (завтрак / обед / ужин / перекус
-                                            по текущему часу в TIMEZONE)
+photo / text / voice (grouped when they belong together)
+        │
+        ▼
+Gemini extract → Russian query, English query, brand, grams, optional meal
+        │
+        ▼
+FatSecret foods.search  region=RU language=ru
+        │  Russian query, then English query in the same region
+        │  US only if RU returned nothing (or the key rejected the region)
+        ▼
+rank (named brand, otherwise generic) → Gemini picks a food_id
+        │
+        ▼
+food.get.v4 (same region) → gram serving, or ml if that is all the food has
+        │
+        ▼
+food_entry.create → reply with kcal and protein / fat / carbs
 ```
 
-Голос уходит в Gemini как есть (`audio/ogg` — то, что шлёт Telegram). Текст и фото
-идут тем же парсером. На фото вес в подписи («200г») важнее визуальной оценки.
-Отдельный STT-сервис не нужен.
+A photo with no caption waits about 8 seconds for a text or voice message.
+A caption, or a Telegram album, waits about 1–1.5 seconds. A reply to the
+photo joins it even after that quiet window, until the bundle is sent. Text
+or voice with no open photo is logged immediately.
 
-Если FatSecret не вернул кандидатов по продукту, второй вызов Gemini для него
-не делается — в ответ придёт «не нашёл», без записи наугад.
+`отмена` or `/undo` deletes the last rows. A reply to the bot's message
+replaces them. A reply to the photo within 15 minutes is recognized again
+with that image. Details and the 1.0 weaknesses are in [docs/flow.md](docs/flow.md).
 
-## Почему два похода к FatSecret на каждый продукт
+## Setup
 
-- `food_entry.create` требует **user-level** доступ (3-legged OAuth 1.0a) — это
-  единственный способ писать в дневник. Публичный OAuth 2.0 client-credentials
-  для этого не подходит.
-- Порции (`serving_id`) у каждого продукта свои, и чтобы перевести граммы
-  в `number_of_units`, нужно сначала получить список порций через `food.get`.
-
-## Установка
-
-Нужен Node.js **24.12+** (type stripping стабилен; Node 26 Current тоже подходит).
-Переменные из `.env` подхватываются через `--env-file`. TypeScript запускается
-нативно (`node file.ts`), без tsx.
+Node.js **26** (Active LTS). TypeScript runs as plain `node file.ts`; there is
+no compile step. `.env` is loaded with `--env-file`.
 
 ```bash
+nvm install 26
 npm install
 cp .env.example .env
 ```
 
-Заполни `.env`:
+Fill in `.env`:
 
-1. **TELEGRAM_BOT_TOKEN** — получи у [@BotFather](https://t.me/BotFather).
-2. **TELEGRAM_ALLOWED_USER_IDS** — твой числовой Telegram ID. Узнать можно
-   командой `/id` у бота (пока список пустой) или у [@userinfobot](https://t.me/userinfobot).
-   Остальным бот отвечает «Доступ запрещён».
-3. **GEMINI_API_KEY** — ключ из [Google AI Studio](https://aistudio.google.com/apikey).
-4. **GEMINI_MODELS** — необязательно: до трёх моделей через запятую. Каждая
-   со своей квотой; если одна упёрлась в лимит, берётся следующая.
-5. **FATSECRET_CONSUMER_KEY / FATSECRET_CONSUMER_SECRET** — из твоего приложения
-   на [platform.fatsecret.com](https://platform.fatsecret.com).
-6. **TIMEZONE** — IANA-зона для даты дневника и приёма пищи, по умолчанию
-   `Europe/Moscow`.
+| Variable | Purpose |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | From [@BotFather](https://t.me/BotFather). |
+| `TELEGRAM_ALLOWED_USER_IDS` | Comma-separated numeric Telegram ids. `/id` prints yours while the list is empty. Everyone else gets «Доступ запрещён». |
+| `GEMINI_API_KEY` | From [Google AI Studio](https://aistudio.google.com/apikey). |
+| `GEMINI_MODELS` | Optional. Up to three models, comma-separated. Default `gemini-4-hydrogen,gemini-3.8-flash,gemini-3.5-flash-lite`. |
+| `FATSECRET_CONSUMER_KEY` / `FATSECRET_CONSUMER_SECRET` | From the app on [platform.fatsecret.com](https://platform.fatsecret.com). |
+| `FATSECRET_ACCESS_TOKEN` / `FATSECRET_ACCESS_TOKEN_SECRET` | From the one-time OAuth step below. |
+| `FATSECRET_REGION` / `FATSECRET_LANGUAGE` | Default `RU` / `ru`. Omitting region on the API is the US database. |
+| `FATSECRET_FALLBACK_REGION` / `FATSECRET_FALLBACK_LANGUAGE` | Default `US` / `en`, used only when the preferred region returns nothing. |
+| `TIMEZONE` | IANA zone for the diary date and the clock meal. Default `Europe/Moscow`. |
 
-### Разовая авторизация FatSecret (3-legged OAuth)
+`region` and `language` are a Premier localization feature. Enable Russia on
+the FatSecret application or search falls back to the US database and the
+process log says so (API error 208).
 
-Дневниковые методы FatSecret требуют, чтобы ты один раз залогинился и разрешил
-приложению доступ к своему аккаунту:
+### One-time FatSecret login
+
+Diary writes need a 3-legged OAuth 1.0a user token:
 
 ```bash
 npm run fatsecret:auth
 ```
 
-Скрипт покажет ссылку → открой её в браузере → залогинься на fatsecret.com →
-скопируй показанный PIN обратно в терминал. В конце скрипт выведет
-`FATSECRET_ACCESS_TOKEN` и `FATSECRET_ACCESS_TOKEN_SECRET` — впиши их в `.env`.
-Токен не истекает, пока ты его не отзовёшь в настройках аккаунта FatSecret.
+Open the URL, approve access, paste the PIN. Put the printed
+`FATSECRET_ACCESS_TOKEN` and `FATSECRET_ACCESS_TOKEN_SECRET` in `.env`.
+The token lasts until you revoke it.
 
-> **Про домен `authentication.fatsecret.com`**: старые примеры в интернете
-> (и первая версия этого скрипта) используют `www.fatsecret.com/oauth/*`.
-> Сейчас этот хост стоит за Cloudflare managed challenge и блокирует любые
-> не-браузерные запросы (`cf-mitigated: challenge`) — это подтверждённая,
-> открытая проблема на стороне FatSecret. Актуальная документация вместо
-> этого использует `authentication.fatsecret.com`, который Cloudflare не
-> закрывает — именно этот хост и используется в скрипте.
+The bootstrap host is `authentication.fatsecret.com`. The older
+`www.fatsecret.com/oauth/*` host sits behind a Cloudflare challenge and blocks
+non-browser clients.
 
-### Запуск
+### Run
 
 ```bash
-npm run dev      # разработка: node --watch --env-file=.env src/index.ts
-npm start        # прод: тот же runtime, без сборки
+npm test
 npm run typecheck
+npm run dev      # node --watch
+npm start
 ```
 
-## Ограничения и что можно улучшить
+## Deploy
 
-- **IP whitelisting для OAuth 2.0**: если захочешь параллельно использовать
-  OAuth 2.0 для публичного поиска (без токена пользователя), FatSecret требует
-  занести IP сервера в белый список в личном кабинете. Текущая реализация
-  этого не требует, т.к. везде используется OAuth 1.0a с уже готовым
-  пользовательским токеном.
-- **Оценка веса "на глаз"**: если сказать «съел яблоко» без веса или прислать
-  фото без подписи, Gemini оценит граммы по средним значениям — это грубая
-  оценка, не медицинская точность.
-- **Неоднозначные продукты**: если FatSecret не находит уверенного совпадения,
-  бот сообщает об этом вместо того, чтобы записать наугад — можно расширить
-  под переспрос («это правда сырой рис, а не варёный?») через followup-сообщение.
-- **Модели Gemini/имена версий** в `.env.example` могут устареть — проверь
-  актуальный список на https://ai.google.dev/gemini-api/docs/models, если
-  бот начнёт получать ошибку "model not found".
-- Один и тот же токен FatSecret означает, что бот пишет в **один** дневник —
-  это ожидаемо для личного трекера, но не годится, если позже захочешь
-  многопользовательский бот (тогда каждому пользователю нужен свой access
-  token/secret, полученный через тот же `fatsecret:auth`-флоу).
+GitHub Actions (`.github/workflows/deploy.yml`) deploys pushes to `main` over
+SSH: `nvm install 26`, `git reset --hard origin/main`, `npm ci --omit=dev`,
+`systemctl restart fatsecret-voice-bot.service`.
+
+Repository secrets: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_PATH`.
+The unit file stays on the server. The server needs outbound access to
+`api.telegram.org`, `generativelanguage.googleapis.com`, and
+`platform.fatsecret.com`. Node 26 is installed on deploy if `nvm` is at
+`/root/.nvm`.
+
+What still needs the real keys to confirm: a Russian search actually returns
+CIS products (Premier region RU enabled), a photo-plus-text message logs one
+meal, and `/undo` removes that row from the diary.
+
+## Limits
+
+- Gram guesses without a stated weight are typical portions, not a scale.
+- One FatSecret token means one diary. A second person needs their own token.
+- If region RU is not enabled on the key, results are the US database.

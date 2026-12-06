@@ -1,6 +1,6 @@
 {
   "name": "fatsecret-voice-bot",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Telegram bot for FatSecret: voice, text or photo of food, parsed by Gemini, logged to the food diary",
   "type": "module",
   "private": true,
@@ -9,19 +9,20 @@
     "start": "node --env-file=.env src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test src/**/*.test.ts",
     "fatsecret:auth": "node --env-file=.env src/fatsecret-oauth-setup.ts"
   },
   "dependencies": {
-    "@google/genai": "^2.21.0",
-    "grammy": "^1.46.0",
+    "@google/genai": "^3.7.0",
+    "grammy": "^1.48.0",
     "oauth-1.0a": "^2.2.6",
-    "zod": "^4.5.4"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.5.0",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   },
   "engines": {
-    "node": ">=24.12"
+    "node": ">=26"
   }
 }

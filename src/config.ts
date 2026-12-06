@@ -6,6 +6,11 @@ function required(name: string): string {
   return value;
 }
 
+function envOr(name: string, fallback: string): string {
+  const value = process.env[name]?.trim();
+  return value ? value : fallback;
+}
+
 function csvEnv(name: string): string[] {
   return (process.env[name] ?? "")
     .split(",")
@@ -14,9 +19,9 @@ function csvEnv(name: string): string[] {
 }
 
 const DEFAULT_GEMINI_MODELS = [
+  "gemini-4-hydrogen",
   "gemini-3.8-flash",
-  "gemini-3.7-flash",
-  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
 ] as const;
 
 const GEMINI_MODEL_ATTEMPTS = 3;
@@ -50,6 +55,11 @@ export const config = {
     // They're empty during the `npm run fatsecret:auth` bootstrap step.
     accessToken: process.env.FATSECRET_ACCESS_TOKEN ?? "",
     accessTokenSecret: process.env.FATSECRET_ACCESS_TOKEN_SECRET ?? "",
+    // foods.search defaults to the US database when region is omitted.
+    region: envOr("FATSECRET_REGION", "RU"),
+    language: envOr("FATSECRET_LANGUAGE", "ru"),
+    fallbackRegion: envOr("FATSECRET_FALLBACK_REGION", "US"),
+    fallbackLanguage: envOr("FATSECRET_FALLBACK_LANGUAGE", "en"),
   },
   timezone: process.env.TIMEZONE ?? "Europe/Moscow",
 };
