@@ -20,6 +20,9 @@ jobs:
             set -euo pipefail
             export NVM_DIR=/root/.nvm
             . "$NVM_DIR/nvm.sh"
+            nvm install 26
+            nvm alias default 26
+            nvm use 26
 
             APP_DIR='${{ secrets.DEPLOY_PATH }}'
             cd "$APP_DIR"
