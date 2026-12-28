@@ -17,6 +17,15 @@ tar -xJf "$file" -C /opt/node26 --strip-components=1
 /opt/node26/bin/node --version   # v26.x
 ```
 
+## Application and dependencies
+
+Copy the repository to `/opt/fatsecret-voice-bot`, create `.env` there (see `.env.example`), then install production dependencies with the Node 26 npm:
+
+```bash
+cd /opt/fatsecret-voice-bot
+/opt/node26/bin/npm ci --omit=dev
+```
+
 ## Service
 
 ```bash
