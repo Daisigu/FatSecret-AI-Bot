@@ -15,14 +15,18 @@ jobs:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
-          script_stop: true
           script: |
             set -euo pipefail
-            export NVM_DIR=/root/.nvm
-            . "$NVM_DIR/nvm.sh"
-            nvm install 26
-            nvm alias default 26
-            nvm use 26
+            if ! command -v node >/dev/null 2>&1; then
+              echo "node is not on PATH. Install Node.js 26 system-wide (README Deploy) and retry." >&2
+              exit 1
+            fi
+            node_version="$(node -v)"
+            node_major="$(printf '%s' "$node_version" | sed -nE 's/^v([0-9]+).*/\1/p')"
+            if [ -z "$node_major" ] || [ "$node_major" -lt 26 ]; then
+              echo "Need Node.js 26 or newer on PATH (found: ${node_version}). Install it system-wide; see README Deploy." >&2
+              exit 1
+            fi
 
             APP_DIR='${{ secrets.DEPLOY_PATH }}'
             cd "$APP_DIR"
